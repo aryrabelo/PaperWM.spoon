@@ -34,6 +34,9 @@ local screen_watcher = Screen.watcher.new((function()
                 pending_timer = nil
                 Events.PaperWM.logger.d("refreshing window layout on screen change")
                 Events.PaperWM.windows.refreshWindows()
+                for _, space in pairs(Spaces.activeSpaces()) do
+                    Events.PaperWM:tileSpace(space)
+                end
             end)
         end
     end
@@ -83,7 +86,7 @@ function Events.windowEventHandler(window, event, self)
             return
         end
         self.state.prev_focused_window = window -- for addWindow()
-        space, anchor_window = Spaces.windowSpaces(window)[1], window
+        space, anchor_window = self:windowSpace(window), window
     elseif event == "windowVisible" or event == "windowUnfullscreened" then
         space, anchor_window = self.windows.addWindow(window), window
         if self.state.pending_window and window == self.state.pending_window then
@@ -101,10 +104,11 @@ function Events.windowEventHandler(window, event, self)
     elseif event == "windowFullscreened" then
         space = self.windows.removeWindow(window, true) -- don't focus new window if fullscreened
     elseif event == "AXWindowMoved" or event == "AXWindowResized" then
-        space = Spaces.windowSpaces(window)[1]
+        space = self:windowSpace(window)
     end
 
     if space then self:tileSpace(space, anchor_window) end
+    if event == "windowFocused" then _G.paperwm_kbd_focus = false end
 end
 
 ---coroutine to slide all windows in a space by dx
@@ -199,7 +203,7 @@ function Events.swipeHandler(self)
                 return
             end
 
-            local screen = Screen(Spaces.spaceDisplay(focused_index.space))
+            local screen = self:logicalScreenForSpace(focused_index.space)
             if not screen then
                 self.logger.e("no screen for space")
                 return
@@ -233,7 +237,7 @@ function Events.mouseHandler(self)
         local cursor = Geometry.new(event:location())
         local screen = Fnutils.find(Screen.allScreens(), function(screen) return cursor:inside(screen:frame()) end)
         if not screen then return end
-        local space = Spaces.activeSpaceOnScreen(screen)
+        local space = self:spaceKey(Spaces.activeSpaceOnScreen(screen))
         if not space then return end
         for id, _ in pairs(self.state.xPositions(space)) do
             local window = Window.get(id)
@@ -257,7 +261,7 @@ function Events.mouseHandler(self)
                         self.logger.e("drag window index not found")
                         return delete_event
                     end
-                    local screen = Screen(Spaces.spaceDisplay(index.space))
+                    local screen = self:logicalScreenForSpace(index.space)
                     if not screen then
                         self.logger.e("no screen for space")
                         return delete_event
@@ -332,7 +336,7 @@ function Events.scrollHandler(self)
                     return delete_event
                 end
 
-                local screen = Screen(Spaces.spaceDisplay(focused_index.space))
+                local screen = self:logicalScreenForSpace(focused_index.space)
                 if not screen then
                     self.logger.e("no screen for space")
                     return delete_event

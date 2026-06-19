@@ -101,6 +101,52 @@ function Windows.getCanvas(screen)
     )
 end
 
+local function getSizingCanvas(window)
+    local physical_screen = window:screen()
+    if physical_screen and Windows.PaperWM:logicalGroupForScreen(physical_screen) then
+        return Windows.getCanvas(physical_screen)
+    end
+
+    local logical_screen = Windows.PaperWM:logicalScreenForSpace(Windows.PaperWM:windowSpace(window))
+    return logical_screen and Windows.getCanvas(logical_screen)
+end
+
+local function windowScreenId(window)
+    local screen = window and window:screen()
+    if not screen then return end
+
+    if screen.id then return screen:id() end
+    if screen.getUUID then return screen:getUUID() end
+end
+
+local function debug_log(message)
+    if not _G.paperwm_debug_focus then return end
+
+    local path = _G.paperwm_debug_log_path or ((os.getenv("HOME") or "/tmp") .. "/.paperwm-debug.log")
+    local f = io.open(path, "a")
+    if not f then return end
+
+    f:write(string.format("%s windows %s\n", os.date("!%Y-%m-%dT%H:%M:%SZ"), message))
+    f:close()
+end
+
+local function frame_debug(frame)
+    if not frame then return "frame=nil" end
+
+    return string.format("x=%.0f x2=%.0f y=%.0f y2=%.0f w=%.0f h=%.0f",
+        frame.x or 0, frame.x2 or ((frame.x or 0) + (frame.w or 0)),
+        frame.y or 0, frame.y2 or ((frame.y or 0) + (frame.h or 0)),
+        frame.w or 0, frame.h or 0)
+end
+
+local function window_debug(window)
+    if not window then return "window=nil" end
+
+    local title = tostring(window:title() or ""):gsub("[%c|]", " ")
+    return string.format("%s#%s screen=%s %s",
+        title, tostring(window:id()), tostring(windowScreenId(window)), frame_debug(window:frame()))
+end
+
 ---return default width in pixels for a window based on default_width/app_widths config
 ---@param window Window
 ---@return number|nil
@@ -127,10 +173,9 @@ function Windows.getAppDefaultWidth(window)
 
     if type(ratio) ~= "number" or ratio <= 0 then return end
 
-    local screen = window:screen()
-    if not screen then return end
+    local canvas = getSizingCanvas(window)
+    if not canvas then return end
 
-    local canvas = Windows.getCanvas(screen)
     local width = math.floor((canvas.w * ratio) + 0.5)
 
     return math.max(1, math.min(canvas.w, width))
@@ -150,7 +195,7 @@ function Windows.refreshWindows()
             -- add window
             local space = Windows.addWindow(window)
             if space then retile_spaces[space] = true end
-        elseif index.space ~= Spaces.windowSpaces(window)[1] then
+        elseif index.space ~= Windows.PaperWM:windowSpace(window) then
             -- move to window list in new space, don't focus nearby window
             Windows.removeWindow(window, true)
             local space = Windows.addWindow(window)
@@ -194,7 +239,7 @@ function Windows.addWindow(add_window)
     -- check if window is already in window list
     if Windows.PaperWM.state.windowIndex(add_window) then return end
 
-    local space = Spaces.windowSpaces(add_window)[1]
+    local space = Windows.PaperWM:windowSpace(add_window)
     if not space then
         Windows.PaperWM.logger.e("add window does not have a space")
         return
@@ -294,9 +339,10 @@ end
 ---@param focused_index Index index of focused window within the windowList
 ---@return Window?
 function Windows.focusWindow(direction, focused_index)
+    local focused_window = nil
     if not focused_index then
         -- get current focused window
-        local focused_window = Window.focusedWindow()
+        focused_window = Window.focusedWindow()
         if not focused_window then
             Windows.PaperWM.logger.d("focused window not found")
             return
@@ -304,12 +350,21 @@ function Windows.focusWindow(direction, focused_index)
 
         -- get focused window index
         focused_index = Windows.PaperWM.state.windowIndex(focused_window)
+    elseif _G.paperwm_kbd_focus and (direction == Direction.LEFT or direction == Direction.RIGHT) then
+        focused_window = Windows.PaperWM.state.windowList(focused_index.space, focused_index.col, focused_index.row)
     end
 
     if not focused_index then
         Windows.PaperWM.logger.e("focused index not found")
+        debug_log(string.format("focusWindow missing-index direction=%s focused=%s",
+            tostring(direction), window_debug(focused_window)))
         return
     end
+
+    debug_log(string.format("focusWindow start direction=%s kbd=%s dir_tag=%s index=%s/%s/%s focused=%s",
+        tostring(direction), tostring(_G.paperwm_kbd_focus), tostring(_G.paperwm_focus_dir),
+        tostring(focused_index.space), tostring(focused_index.col), tostring(focused_index.row),
+        window_debug(focused_window)))
 
     -- get new focused window
     local new_focused_window = nil
@@ -367,8 +422,19 @@ function Windows.focusWindow(direction, focused_index)
 
     if not new_focused_window then
         Windows.PaperWM.logger.d("new focused window not found")
+        debug_log(string.format("focusWindow no-target direction=%s index=%s/%s/%s focused=%s",
+            tostring(direction), tostring(focused_index.space), tostring(focused_index.col),
+            tostring(focused_index.row), window_debug(focused_window)))
         return
     end
+
+    if _G.paperwm_kbd_focus and (direction == Direction.LEFT or direction == Direction.RIGHT) then
+        _G.paperwm_focus_from_screen_id = windowScreenId(focused_window)
+        _G.paperwm_focus_to_screen_id = windowScreenId(new_focused_window)
+    end
+    debug_log(string.format("focusWindow target direction=%s from_screen=%s to_screen=%s target=%s",
+        tostring(direction), tostring(_G.paperwm_focus_from_screen_id),
+        tostring(_G.paperwm_focus_to_screen_id), window_debug(new_focused_window)))
 
     -- focus new window, windowFocused event will be emited immediately
     new_focused_window:focus()
@@ -388,7 +454,7 @@ end
 ---@param n number window number from left to right and up to down on the current screen
 function Windows.focusWindowAt(n)
     local screen = Screen.mainScreen()
-    local space = Spaces.activeSpaces()[screen:getUUID()]
+    local space = Windows.PaperWM:activeSpaceForScreen(screen)
     local columns = Windows.PaperWM.state.windowList(space)
     if #columns == 0 then return end
 
@@ -407,14 +473,14 @@ end
 
 ---focus the first window in the current space
 function Windows.focusWindowFirst()
-    local space = Spaces.focusedSpace()
+    local space = Windows.PaperWM:focusedSpace()
     local window = Windows.PaperWM.state.windowList(space, 1, 1)
     if window then window:focus() end
 end
 
 ---focus the last window in the current space
 function Windows.focusWindowLast()
-    local space = Spaces.focusedSpace()
+    local space = Windows.PaperWM:focusedSpace()
     local columns = Windows.PaperWM.state.windowList(space)
     if #columns == 0 then return end
 
@@ -501,7 +567,7 @@ function Windows.centerWindow()
 
     -- get global coordinates
     local focused_frame = focused_window:frame()
-    local screen_frame = focused_window:screen():frame()
+    local screen_frame = Windows.PaperWM:logicalScreenForSpace(Windows.PaperWM:windowSpace(focused_window)):frame()
 
     -- center window
     focused_frame.x = screen_frame.x + (screen_frame.w // 2) -
@@ -509,7 +575,7 @@ function Windows.centerWindow()
     Windows.moveWindow(focused_window, focused_frame)
 
     -- update layout
-    local space = Spaces.windowSpaces(focused_window)[1]
+    local space = Windows.PaperWM:windowSpace(focused_window)
     Windows.PaperWM:tileSpace(space)
 end
 
@@ -536,7 +602,7 @@ function Windows.moveToSideEdge(direction)
     end
 
     local focused_frame = focused_window:frame()
-    local canvas = Windows.getCanvas(screen)
+    local canvas = Windows.getCanvas(Windows.PaperWM:logicalScreenForSpace(Windows.PaperWM:windowSpace(focused_window)))
     if direction == Direction.LEFT then
         focused_frame.x = canvas.x
     else
@@ -545,7 +611,7 @@ function Windows.moveToSideEdge(direction)
     Windows.moveWindow(focused_window, focused_frame)
 
     -- update layout
-    local space = Spaces.windowSpaces(focused_window)[1]
+    local space = Windows.PaperWM:windowSpace(focused_window)
     Windows.PaperWM:tileSpace(space)
 end
 
@@ -561,13 +627,16 @@ function Windows.toggleWindowFullWidth()
             return
         end
 
-        local canvas = Windows.getCanvas(focused_window:screen())
+        local canvas = getSizingCanvas(focused_window)
+        if not canvas then return end
+
         local focused_frame = focused_window:frame()
         local id = focused_window:id()
 
         local width = width_cache[id]
         if width then
             -- restore window width
+            width = math.min(width, canvas.w)
             focused_frame.x = canvas.x + ((canvas.w - width) / 2)
             focused_frame.w = width
             width_cache[id] = nil
@@ -579,7 +648,7 @@ function Windows.toggleWindowFullWidth()
 
         -- update layout
         Windows.moveWindow(focused_window, focused_frame)
-        local space = Spaces.windowSpaces(focused_window)[1]
+        local space = Windows.PaperWM:windowSpace(focused_window)
         Windows.PaperWM:tileSpace(space)
     end
 end
@@ -642,7 +711,9 @@ function Windows.cycleWindowSize(direction, cycle_direction)
         return new_size
     end
 
-    local canvas = Windows.getCanvas(focused_window:screen())
+    local canvas = getSizingCanvas(focused_window)
+    if not canvas then return end
+
     local focused_frame = focused_window:frame()
 
     if direction == Direction.WIDTH then
@@ -666,7 +737,7 @@ function Windows.cycleWindowSize(direction, cycle_direction)
     Windows.moveWindow(focused_window, focused_frame)
 
     -- update layout
-    local space = Spaces.windowSpaces(focused_window)[1]
+    local space = Windows.PaperWM:windowSpace(focused_window)
     Windows.PaperWM:tileSpace(space)
 end
 
@@ -681,18 +752,22 @@ function Windows.increaseWindowSize(direction, scale)
         return
     end
 
-    local canvas = Windows.getCanvas(focused_window:screen())
+    local canvas = getSizingCanvas(focused_window)
+    if not canvas then return end
+
     local focused_frame = focused_window:frame()
+    local resize_step = Windows.PaperWM.resize_step or 0.1
 
     if direction == Direction.WIDTH then
-        local diff = canvas.w * 0.1 * scale
-        local new_size = math.max(diff, math.min(canvas.w, focused_frame.w + diff))
+        local diff = canvas.w * resize_step * scale
+        local old_size = focused_frame.w
+        local new_size = math.max(math.abs(diff), math.min(canvas.w, focused_frame.w + diff))
 
         focused_frame.w = new_size
-        focused_frame.x = focused_frame.x + ((focused_frame.w - new_size) // 2)
+        focused_frame.x = focused_frame.x + ((old_size - new_size) // 2)
     elseif direction == Direction.HEIGHT then
-        local diff = canvas.h * 0.1 * scale
-        local new_size = math.max(diff, math.min(canvas.h, focused_frame.h + diff))
+        local diff = canvas.h * resize_step * scale
+        local new_size = math.max(math.abs(diff), math.min(canvas.h, focused_frame.h + diff))
 
         focused_frame.h = new_size
         focused_frame.y = focused_frame.y -
@@ -703,7 +778,7 @@ function Windows.increaseWindowSize(direction, scale)
     Windows.moveWindow(focused_window, focused_frame)
 
     -- update layout
-    local space = Spaces.windowSpaces(focused_window)[1]
+    local space = Windows.PaperWM:windowSpace(focused_window)
     Windows.PaperWM:tileSpace(space)
 end
 
@@ -713,7 +788,7 @@ local function tile_column_equaly(windows)
     -- final column frames should be equal in height
     local first_window = windows[1]
     local num_windows = #windows
-    local canvas = Windows.getCanvas(first_window:screen())
+    local canvas = Windows.getCanvas(Windows.PaperWM:logicalScreenForSpace(Windows.PaperWM:windowSpace(first_window)))
     local bottom_gap = Windows.getGap("bottom")
     local bounds = {
         x = first_window:frame().x,
@@ -851,7 +926,7 @@ function Windows.splitScreen()
         return
     end
 
-    local canvas = Windows.PaperWM.windows.getCanvas(focused_window:screen())
+    local canvas = Windows.PaperWM.windows.getCanvas(Windows.PaperWM:logicalScreenForSpace(Windows.PaperWM:windowSpace(focused_window)))
 
     local half_width = canvas.w // 2
 

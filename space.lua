@@ -24,7 +24,7 @@ function Space.switchToSpace(index)
         return
     end
 
-    local screen = Screen(Spaces.spaceDisplay(space))
+    local screen = Space.PaperWM:logicalScreenForSpace(space)
     local window = Space.PaperWM.windows.getFirstVisibleWindow(space, screen:frame())
     Space.MissionControl:focusSpace(space, window)
 end
@@ -74,7 +74,7 @@ function Space.moveWindowToSpace(index)
         return
     end
 
-    if new_space == Spaces.windowSpaces(focused_window)[1] then
+    if Space.PaperWM:spaceKey(new_space) == Space.PaperWM:windowSpace(focused_window) then
         Space.PaperWM.logger.d("window already on space")
         return
     end

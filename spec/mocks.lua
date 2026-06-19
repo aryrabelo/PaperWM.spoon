@@ -56,7 +56,16 @@ function M.get_mock_paperwm(modules)
         },
         screen_margin = 8,
         window_gap = 8,
-        tileSpace = function(space) modules.Tiling.tileSpace(space) end,
+        tileSpace = function(_, space, anchor_window) modules.Tiling.tileSpace(space, anchor_window) end,
+        -- logical screen groups: tests run with a single screen and no groups,
+        -- so these mirror the ungrouped fallback of the real PaperWM methods
+        logicalGroupForScreen = function(_, _) return nil end,
+        canonicalScreenForGroup = function(_, _) return nil end,
+        spaceKey = function(_, space) return space end,
+        windowSpace = function(_, window) return (hs.spaces.windowSpaces(window) or {})[1] end,
+        logicalScreenForSpace = function(_, space) return space and hs.screen(hs.spaces.spaceDisplay(space)) end,
+        activeSpaceForScreen = function(_, screen) return screen and hs.spaces.activeSpaces()[screen:getUUID()] end,
+        focusedSpace = function(_) return hs.spaces.focusedSpace() end,
     }
 end
 

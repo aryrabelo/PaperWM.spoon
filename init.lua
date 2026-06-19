@@ -40,6 +40,8 @@
 ---
 --- Download: [https://github.com/mogenson/PaperWM.spoon](https://github.com/mogenson/PaperWM.spoon)
 local Spaces <const> = hs.spaces
+local Geometry <const> = hs.geometry
+local Screen <const> = hs.screen
 
 local PaperWM = {}
 PaperWM.__index = PaperWM
@@ -88,6 +90,124 @@ for k, v in pairs(PaperWM.config) do
     PaperWM[k] = v
 end
 
+local function screen_matches(screen, spec)
+    return screen and spec and (
+        screen:name() == spec or
+        screen:getUUID() == spec or
+        tostring(screen:id()) == tostring(spec)
+    )
+end
+
+local function screen_for_spec(spec)
+    for _, screen in ipairs(Screen.allScreens()) do
+        if screen_matches(screen, spec) then return screen end
+    end
+end
+
+local function group_screens(group)
+    local screens = {}
+    for _, spec in ipairs(group.screens or group) do
+        local screen = screen_for_spec(spec)
+        if not screen then return {} end
+        table.insert(screens, screen)
+    end
+
+    table.sort(screens, function(a, b) return a:frame().x < b:frame().x end)
+    return screens
+end
+
+local function group_is_horizontal(screens)
+    if #screens < 2 then return false end
+
+    local first_frame = screens[1]:frame()
+    for index = 2, #screens do
+        local frame = screens[index]:frame()
+        if math.abs(frame.y - first_frame.y) > 20 or math.abs(frame.h - first_frame.h) > 20 then
+            return false
+        end
+        if frame.x < screens[index - 1]:frame().x2 - 20 then
+            return false
+        end
+    end
+
+    return true
+end
+
+local function active_group_screens(group)
+    local screens = group_screens(group)
+    if not group_is_horizontal(screens) then return {} end
+    return screens
+end
+
+local function union_frame(screens, frame_name)
+    local x1, y1, x2, y2
+    for _, screen in ipairs(screens) do
+        local frame = screen[frame_name](screen)
+        x1 = x1 and math.min(x1, frame.x) or frame.x
+        y1 = y1 and math.min(y1, frame.y) or frame.y
+        x2 = x2 and math.max(x2, frame.x2) or frame.x2
+        y2 = y2 and math.max(y2, frame.y2) or frame.y2
+    end
+    return Geometry.rect(x1, y1, x2 - x1, y2 - y1)
+end
+
+function PaperWM:logicalGroupForScreen(screen)
+    if type(self.logical_screen_groups) ~= "table" then return end
+
+    for _, group in ipairs(self.logical_screen_groups) do
+        for _, grouped_screen in ipairs(active_group_screens(group)) do
+            if screen and screen:id() == grouped_screen:id() then
+                return group
+            end
+        end
+    end
+end
+
+function PaperWM:canonicalScreenForGroup(group)
+    return active_group_screens(group)[1]
+end
+
+function PaperWM:logicalScreenForSpace(space)
+    local screen = space and Screen(Spaces.spaceDisplay(space))
+    local group = self:logicalGroupForScreen(screen)
+    if not group then return screen end
+
+    local screens = active_group_screens(group)
+    if #screens == 0 then return screen end
+    local canonical = screens[1]
+    local frame = union_frame(screens, "frame")
+    local full_frame = union_frame(screens, "fullFrame")
+
+    return {
+        id = function() return canonical:id() end,
+        getUUID = function() return canonical:getUUID() end,
+        name = function() return group.name or canonical:name() end,
+        frame = function() return frame end,
+        fullFrame = function() return full_frame end,
+    }
+end
+
+function PaperWM:spaceKey(space)
+    local screen = space and Screen(Spaces.spaceDisplay(space))
+    local group = self:logicalGroupForScreen(screen)
+    if not group then return space end
+
+    local canonical = self:canonicalScreenForGroup(group)
+    return canonical and Spaces.activeSpaces()[canonical:getUUID()] or space
+end
+
+function PaperWM:windowSpace(window)
+    return self:spaceKey((Spaces.windowSpaces(window) or {})[1])
+end
+
+function PaperWM:activeSpaceForScreen(screen)
+    return self:spaceKey(screen and Spaces.activeSpaces()[screen:getUUID()])
+end
+
+function PaperWM:focusedSpace()
+    return self:spaceKey(Spaces.focusedSpace())
+end
+
 ---start automatic window tiling
 ---@return PaperWM
 function PaperWM:start()
@@ -131,7 +251,7 @@ end
 ---@param space Space
 ---@param anchor_window Window
 function PaperWM:tileSpace(space, anchor_window)
-    self.tiling.tileSpace(space, anchor_window)
+    self.tiling.tileSpace(self:spaceKey(space), anchor_window)
 end
 
 function PaperWM:bindHotkeys(mapping)

@@ -79,9 +79,14 @@ Config.app_widths = {} ---@type table<string, number>
 
 ---optional hook to allow specific non-maximizable windows to be tiled
 Config.allow_non_maximizable_window = nil ---@type fun(window: Window): boolean
+---fraction of the current screen used by increase/decrease size actions
+Config.resize_step = 0.1 ---@type number
 
 ---size of the on-screen margin to place off-screen windows
 Config.screen_margin = 1 ---@type number
+
+---screen groups to tile as a single logical display
+Config.logical_screen_groups = nil ---@type { name: string?, screens: string[] }[]?
 
 ---number of fingers to detect a horizontal swipe, set to 0 to disable
 Config.swipe_fingers = 0 ---@type number
